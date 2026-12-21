@@ -6,10 +6,13 @@ Spring Boot REST service that answers holiday questions using the public [Nager.
 2. For a year and several countries, the number of public holidays not falling on a weekend, per country, sorted descending.
 3. For a year and two countries, the deduplicated dates celebrated in both, with each country's local name.
 
+The API contract, interpretations, design and implementation plan are in [specs.md](specs.md). Read it before implementing, and update it when a decision changes.
+
 ## Commands
 
 - Build and run all tests: `./mvnw verify`
 - One test class: `./mvnw test -Dtest=ClassName`; one method: `-Dtest=ClassName#methodName`
+- One integration test class: `./mvnw verify -Dit.test=ClassName -Dtest=none -Dsurefire.failIfNoSpecifiedTests=false`
 - Run locally: `./mvnw spring-boot:run`, then Swagger UI at http://localhost:8080/swagger-ui.html
 - Always use the wrapper `./mvnw`, never a global `mvn`.
 
@@ -25,16 +28,19 @@ Spring Boot REST service that answers holiday questions using the public [Nager.
 
 Package by layer under `com.assignment.holiday`:
 
-- `controller`: HTTP only. Request mapping, validation, response records. No business logic.
-- `service`: business logic, unit-tested without a Spring context.
-- `client`: Nager integration (`RestClient` calls and Nager DTOs). The only package that knows Nager exists.
+- `controller`: HTTP only. Request mapping, validation, normalization. No business logic.
+- `service`: one `HolidayService` holds the business logic of all features. Unit-tested without a Spring context.
+- `client`: `NagerClient` and the Nager response record. Only `NagerClient` calls Nager; it owns caching and error translation.
+- `dto`: response records returned by the service and controller.
+- `exception`: exceptions and the `@RestControllerAdvice` that maps them to `ProblemDetail`.
 - `config`: `@Configuration` classes and `@ConfigurationProperties` records.
 
-Dependencies flow `controller → service → client`. Controllers return this API's own response records, never Nager DTOs.
+Dependencies flow `controller → service → client`. Controllers return `dto` records, never Nager records.
 
 ## API conventions
 
 - All endpoints under `/api/v1/`, JSON only, each with an OpenAPI summary and documented parameters.
+- Path variables identify a resource (`/countries/{countryCode}/...`). Query parameters filter or carry the inputs of a calculation, especially lists.
 - Validate input in the controller with Bean Validation. Country codes are ISO 3166-1 alpha-2.
 - Errors are RFC 9457 `ProblemDetail` responses from a single `@RestControllerAdvice`. Never expose stack traces or Nager's raw error body.
 
@@ -47,11 +53,11 @@ Dependencies flow `controller → service → client`. Controllers return this A
 
 ## Code style
 
-- Records for DTOs and value objects.
+- Records for DTOs and value objects, each in its own file in `dto` or `client`. Never nest records inside services or controllers.
 - Constructor injection into `final` fields. No field injection, no `@Autowired`.
 - No Lombok. Logging through SLF4J (`LoggerFactory.getLogger`) with parameterized messages. No `System.out` or `printStackTrace`.
 - Time: inject `java.time.Clock`. Never call `LocalDate.now()` or `Instant.now()` without it, so tests stay deterministic.
-- Nager base URL, timeouts and cache settings live in `application.properties`, bound to `@ConfigurationProperties` records. No hard-coded URLs.
+- Settings live in `application.properties`: Spring Boot's own properties where they exist (`spring.cache.*`), otherwise `@ConfigurationProperties` records (Nager base URL, timeouts). No hard-coded URLs.
 - Keep comments and Javadoc minimal: a comment explains why, never what, and never outweighs the code it describes. No tutorial-style comments, no commented-out code.
 
 ## Testing
@@ -59,6 +65,8 @@ Dependencies flow `controller → service → client`. Controllers return this A
 - Every behaviour change ships with tests.
 - Unit tests (JUnit 5, Mockito, AssertJ) for services and mapping logic, with a fixed `Clock`.
 - Integration tests: `@SpringBootTest` with WireMock stubbing Nager, through the real HTTP stack. Tests never call the real Nager API.
+- Naming: unit tests end in `Test` (Surefire, `test` phase); Spring context tests end in `IT` (Failsafe, `verify` phase).
+- Tests use constructor injection too (`spring.test.constructor.autowire.mode=all` in `junit-platform.properties`).
 - No Testcontainers.
 
 ## Definition of done
