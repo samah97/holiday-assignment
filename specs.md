@@ -238,4 +238,4 @@ One commit per step; `./mvnw verify` passes after each.
 4. `feat`: weekday holiday counts, with parallel fetching, and tests.
 5. `feat`: shared holidays and tests.
 6. `docs`: `README.md`: prerequisites, run, test, endpoints with curl examples, interpretations, design notes.
-7. `ci`: GitHub Actions workflow running `./mvnw verify` on pushes and pull requests.
+7. `ci` (deferred, not part of this submission): GitHub Actions workflow running `./mvnw verify` on pushes and pull requests.
