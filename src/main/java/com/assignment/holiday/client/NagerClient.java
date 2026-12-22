@@ -31,7 +31,8 @@ public class NagerClient {
 		this.restClient = nagerRestClient;
 	}
 
-	@Cacheable(cacheNames = "nagerHolidays", sync = true)
+	// Not sync: Caffeine would make the call inside a map lock, which pins virtual threads on Java 21.
+	@Cacheable("nagerHolidays")
 	public List<NagerHoliday> getPublicHolidays(int year, String countryCode) {
 		log.debug("Fetching public holidays for {} {}", countryCode, year);
 		try {

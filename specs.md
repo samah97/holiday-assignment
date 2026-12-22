@@ -151,7 +151,8 @@ Every error is an RFC 9457 `ProblemDetail` (`application/problem+json`) naming t
 
 ### Caching
 
-- `NagerClient.getPublicHolidays(year, countryCode)` is `@Cacheable("nagerHolidays", sync = true)`. The key is `(year, countryCode)`; `sync` makes concurrent misses on one key share a single Nager call.
+- `NagerClient.getPublicHolidays(year, countryCode)` is `@Cacheable("nagerHolidays")`. The key is `(year, countryCode)`.
+- Not `sync = true`: Caffeine would then call Nager inside a `ConcurrentHashMap` lock, and on Java 21 a virtual thread blocking inside a lock pins its carrier thread. A request fetching as many cold countries as the server has CPU cores then stalls until the read timeout (`NL,BE,DE` returns 504 on 2 CPUs). Java 24+ (JEP 491) removes the pinning; the project targets Java 21. The cost: concurrent requests that miss the same key at the same moment each call Nager once. One request never fetches a key twice, because the service deduplicates its country codes.
 - Caffeine spec: `maximumSize=1000,expireAfterWrite=24h`. Past years never change; 24 hours picks up corrections to the current year. Entries are small lists, so the cache stays in the low megabytes.
 - Failures are exceptions, so they are never cached.
 
