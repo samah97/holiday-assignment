@@ -4,16 +4,30 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
 
 import com.assignment.holiday.client.NagerClient;
 import com.assignment.holiday.client.NagerHoliday;
 import com.assignment.holiday.dto.CelebratedHoliday;
+import com.assignment.holiday.dto.SharedHoliday;
+import com.assignment.holiday.dto.WeekdayHolidayCount;
+import com.assignment.holiday.exception.UnknownCountryException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -121,21 +135,261 @@ class HolidayServiceTest {
 				celebrated("2025-12-25", "Christmas Day"));
 	}
 
+	@Test
+	void countsOnlyHolidaysFromMondayToFriday() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(
+				holiday("2026-01-01", "New Year's Day"),
+				holiday("2026-04-05", "Easter Sunday"),
+				holiday("2026-04-06", "Easter Monday"),
+				holiday("2026-12-25", "Christmas Day"),
+				holiday("2026-12-26", "St. Stephen's Day")));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of(NL))).containsExactly(count(NL, 3));
+	}
+
+	@Test
+	void countsOnlyNationwideHolidays() {
+		when(nagerClient.getPublicHolidays(2026, "DE")).thenReturn(List.of(
+				holiday("2026-01-01", "New Year's Day"),
+				regional("2026-06-04", "Corpus Christi"),
+				holiday("2026-12-25", "Christmas Day")));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of("DE"))).containsExactly(count("DE", 2));
+	}
+
+	@Test
+	void countsOnlyHolidaysOfThePublicType() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(
+				holiday("2026-01-01", "New Year's Day"),
+				typed("2026-04-03", "Good Friday", "School", "Authorities", "Observance"),
+				typed("2026-05-05", "Liberation Day", "School", "Authorities"),
+				typed("2026-12-25", "Christmas Day", "Bank", "Public")));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of(NL))).containsExactly(count(NL, 2));
+	}
+
+	@Test
+	void countsTwoHolidaysOnOneDateOnce() {
+		when(nagerClient.getPublicHolidays(2026, "ES")).thenReturn(List.of(
+				holiday("2026-01-01", "New Year's Day"),
+				holiday("2026-01-06", "Epiphany"),
+				holiday("2026-01-06", "Three Kings' Day")));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of("ES"))).containsExactly(count("ES", 2));
+	}
+
+	@Test
+	void sortsByCountDescending() {
+		when(nagerClient.getPublicHolidays(2026, "DE")).thenReturn(weekdayHolidays(2));
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(weekdayHolidays(3));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(weekdayHolidays(1));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of("DE", NL, "BE"))).containsExactly(
+				count(NL, 3), count("DE", 2), count("BE", 1));
+	}
+
+	@Test
+	void sortsTiesByCountryCode() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(weekdayHolidays(2));
+		when(nagerClient.getPublicHolidays(2026, "DE")).thenReturn(weekdayHolidays(1));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(weekdayHolidays(2));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of(NL, "DE", "BE"))).containsExactly(
+				count("BE", 2), count(NL, 2), count("DE", 1));
+	}
+
+	@Test
+	void countsADuplicateCountryCodeOnce() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(weekdayHolidays(3));
+
+		assertThat(service().getWeekdayHolidayCounts(2026, List.of(NL, NL))).containsExactly(count(NL, 3));
+		verify(nagerClient).getPublicHolidays(2026, NL);
+	}
+
+	@Test
+	void failsWithTheExceptionOfAFailedFetch() {
+		UnknownCountryException failure = new UnknownCountryException("XX");
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(weekdayHolidays(3));
+		when(nagerClient.getPublicHolidays(2026, "XX")).thenThrow(failure);
+
+		assertThatThrownBy(() -> service().getWeekdayHolidayCounts(2026, List.of(NL, "XX"))).isSameAs(failure);
+	}
+
+	@Test
+	void fetchesTheCountriesInParallel() {
+		stubFetchesThatWaitForEachOther(2);
+
+		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			assertThat(service(executor).getWeekdayHolidayCounts(2026, List.of(NL, "BE")))
+				.containsExactlyInAnyOrder(count(NL, 1), count("BE", 1));
+		}
+	}
+
+	@Test
+	void fetchesOnTheGivenExecutor() {
+		AtomicInteger tasks = new AtomicInteger();
+		when(nagerClient.getPublicHolidays(eq(2026), anyString())).thenReturn(weekdayHolidays(1));
+
+		service(task -> {
+			tasks.incrementAndGet();
+			task.run();
+		}).getWeekdayHolidayCounts(2026, List.of(NL, "BE"));
+
+		assertThat(tasks).hasValue(2);
+	}
+
+	@Test
+	void returnsOnlyTheDatesBothCountriesCelebrate() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(
+				local("2026-01-01", "Nieuwjaarsdag"),
+				local("2026-04-27", "Koningsdag"),
+				local("2026-12-25", "Eerste Kerstdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(
+				local("2026-01-01", "Nieuwjaar"),
+				local("2026-07-21", "Nationale feestdag"),
+				local("2026-12-25", "Kerstdag")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE")).containsExactly(
+				shared("2026-01-01", Map.of(NL, List.of("Nieuwjaarsdag"), "BE", List.of("Nieuwjaar"))),
+				shared("2026-12-25", Map.of(NL, List.of("Eerste Kerstdag"), "BE", List.of("Kerstdag"))));
+	}
+
+	@Test
+	void excludesRegionalHolidaysFromSharedDates() {
+		when(nagerClient.getPublicHolidays(2026, "DE")).thenReturn(List.of(
+				local("2026-01-01", "Neujahr"),
+				regional("2026-01-06", "Heilige Drei Könige")));
+		when(nagerClient.getPublicHolidays(2026, "AT")).thenReturn(List.of(
+				local("2026-01-01", "Neujahr"),
+				local("2026-01-06", "Heilige Drei Könige")));
+
+		assertThat(service().getSharedHolidays(2026, "DE", "AT")).extracting(SharedHoliday::date)
+			.containsExactly(date("2026-01-01"));
+	}
+
+	@Test
+	void listsADateWithSeveralHolidaysOnceWithAllTheirLocalNames() {
+		when(nagerClient.getPublicHolidays(2026, "ES")).thenReturn(List.of(
+				local("2026-01-06", "Epifanía del Señor"),
+				local("2026-01-06", "Día de Reyes"),
+				local("2026-01-06", "Epifanía del Señor")));
+		when(nagerClient.getPublicHolidays(2026, "AT")).thenReturn(List.of(local("2026-01-06", "Heilige Drei Könige")));
+
+		assertThat(service().getSharedHolidays(2026, "ES", "AT")).containsExactly(shared("2026-01-06",
+				Map.of("ES", List.of("Epifanía del Señor", "Día de Reyes"), "AT", List.of("Heilige Drei Könige"))));
+	}
+
+	@Test
+	void sortsSharedDatesAscending() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(
+				local("2026-12-25", "Eerste Kerstdag"),
+				local("2026-05-14", "Hemelvaartsdag"),
+				local("2026-04-06", "Tweede Paasdag"),
+				local("2026-01-01", "Nieuwjaarsdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(
+				local("2026-05-14", "Onze Lieve Heer hemel"),
+				local("2026-01-01", "Nieuwjaar"),
+				local("2026-12-25", "Kerstdag"),
+				local("2026-04-06", "Paasmaandag")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE")).extracting(SharedHoliday::date)
+			.containsExactly(date("2026-01-01"), date("2026-04-06"), date("2026-05-14"), date("2026-12-25"));
+	}
+
+	@Test
+	void returnsNoSharedHolidaysWhenNoDateIsShared() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(local("2026-04-27", "Koningsdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(local("2026-07-21", "Nationale feestdag")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE")).isEmpty();
+	}
+
+	@Test
+	void keysTheLocalNamesInRequestOrder() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(local("2026-01-01", "Nieuwjaarsdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(local("2026-01-01", "Nieuwjaar")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE").getFirst().localNames().keySet())
+			.containsExactly(NL, "BE");
+		assertThat(service().getSharedHolidays(2026, "BE", NL).getFirst().localNames().keySet())
+			.containsExactly("BE", NL);
+	}
+
+	@Test
+	void fetchesBothCountriesOfSharedHolidaysInParallel() {
+		stubFetchesThatWaitForEachOther(2);
+
+		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			assertThat(service(executor).getSharedHolidays(2026, NL, "BE")).hasSize(1);
+		}
+	}
+
+	private void stubFetchesThatWaitForEachOther(int countries) {
+		CountDownLatch allFetching = new CountDownLatch(countries);
+		when(nagerClient.getPublicHolidays(eq(2026), anyString())).thenAnswer(invocation -> {
+			allFetching.countDown();
+			if (!allFetching.await(5, TimeUnit.SECONDS)) {
+				throw new IllegalStateException("Countries were fetched one after another");
+			}
+			return weekdayHolidays(1);
+		});
+	}
+
+	private HolidayService service() {
+		return service(Runnable::run);
+	}
+
+	private HolidayService service(Executor executor) {
+		return new HolidayService(nagerClient, clockOn("2026-12-21"), executor);
+	}
+
 	private HolidayService serviceOn(String today) {
-		Clock clock = Clock.fixed(LocalDate.parse(today).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
-		return new HolidayService(nagerClient, clock);
+		return new HolidayService(nagerClient, clockOn(today), Runnable::run);
+	}
+
+	private static Clock clockOn(String today) {
+		return Clock.fixed(LocalDate.parse(today).atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
 	}
 
 	private static NagerHoliday holiday(String date, String name) {
 		return new NagerHoliday(LocalDate.parse(date), "Local " + name, name, true, List.of("Public"));
 	}
 
+	private static NagerHoliday local(String date, String localName) {
+		return new NagerHoliday(LocalDate.parse(date), localName, "English " + localName, true, List.of("Public"));
+	}
+
 	private static NagerHoliday regional(String date, String name) {
 		return new NagerHoliday(LocalDate.parse(date), "Local " + name, name, false, List.of("Public"));
 	}
 
+	private static NagerHoliday typed(String date, String name, String... types) {
+		return new NagerHoliday(LocalDate.parse(date), "Local " + name, name, true, List.of(types));
+	}
+
+	private static List<NagerHoliday> weekdayHolidays(int count) {
+		return Stream.of(
+				holiday("2026-01-01", "New Year's Day"),
+				holiday("2026-04-06", "Easter Monday"),
+				holiday("2026-12-25", "Christmas Day"))
+			.limit(count)
+			.toList();
+	}
+
 	private static CelebratedHoliday celebrated(String date, String name) {
 		return new CelebratedHoliday(LocalDate.parse(date), name);
+	}
+
+	private static WeekdayHolidayCount count(String countryCode, int weekdayHolidays) {
+		return new WeekdayHolidayCount(countryCode, weekdayHolidays);
+	}
+
+	private static SharedHoliday shared(String date, Map<String, List<String>> localNames) {
+		return new SharedHoliday(LocalDate.parse(date), localNames);
+	}
+
+	private static LocalDate date(String date) {
+		return LocalDate.parse(date);
 	}
 
 }
