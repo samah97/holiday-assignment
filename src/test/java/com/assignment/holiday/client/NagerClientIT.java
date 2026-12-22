@@ -4,6 +4,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
 
+import com.assignment.holiday.dto.CountryCode;
 import com.assignment.holiday.exception.HolidayProviderException;
 import com.assignment.holiday.exception.HolidayProviderTimeoutException;
 import com.assignment.holiday.exception.UnknownCountryException;
@@ -34,6 +35,8 @@ class NagerClientIT {
 
 	private static final String NL_2026_PATH = "/api/v3/PublicHolidays/2026/NL";
 
+	private static final CountryCode NL = new CountryCode("NL");
+
 	@RegisterExtension
 	static WireMockExtension nager = WireMockExtension.newInstance().options(wireMockConfig().dynamicPort()).build();
 
@@ -60,7 +63,7 @@ class NagerClientIT {
 	void mapsTheUsedFieldsOfANagerResponse() {
 		stubNl2026(aResponse().withHeader("Content-Type", "application/json").withBodyFile("nager/NL-2026.json"));
 
-		List<NagerHoliday> holidays = nagerClient.getPublicHolidays(2026, "NL");
+		List<NagerHoliday> holidays = nagerClient.getPublicHolidays(2026, NL);
 
 		assertThat(holidays).hasSize(11)
 			.startsWith(
@@ -74,7 +77,8 @@ class NagerClientIT {
 	void throwsUnknownCountryWhenNagerReturns404() {
 		nager.stubFor(get(urlEqualTo("/api/v3/PublicHolidays/2026/XX")).willReturn(problem(404, "Unknown country code")));
 
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, "XX")).isInstanceOf(UnknownCountryException.class)
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, new CountryCode("XX")))
+			.isInstanceOf(UnknownCountryException.class)
 			.hasMessage("Unknown country code: XX");
 	}
 
@@ -83,7 +87,7 @@ class NagerClientIT {
 		nager.stubFor(get(urlEqualTo("/api/v3/PublicHolidays/1900/NL"))
 			.willReturn(problem(400, "One or more validation errors occurred.")));
 
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(1900, "NL")).isInstanceOf(UnsupportedYearException.class)
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(1900, NL)).isInstanceOf(UnsupportedYearException.class)
 			.hasMessage("Year 1900 is not supported");
 	}
 
@@ -91,7 +95,7 @@ class NagerClientIT {
 	void throwsProviderExceptionWhenNagerFails() {
 		stubNl2026(serverError());
 
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, "NL"))
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, NL))
 			.isExactlyInstanceOf(HolidayProviderException.class);
 	}
 
@@ -99,7 +103,7 @@ class NagerClientIT {
 	void throwsProviderExceptionWhenResponseIsUnreadable() {
 		stubNl2026(okJson("not json"));
 
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, "NL"))
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, NL))
 			.isExactlyInstanceOf(HolidayProviderException.class);
 	}
 
@@ -107,7 +111,7 @@ class NagerClientIT {
 	void throwsTimeoutWhenNagerIsSlowerThanTheReadTimeout() {
 		stubNl2026(okJson("[]").withFixedDelay(1_000));
 
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, "NL"))
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, NL))
 			.isInstanceOf(HolidayProviderTimeoutException.class);
 	}
 
@@ -115,8 +119,8 @@ class NagerClientIT {
 	void servesRepeatedCallsFromTheCache() {
 		stubNl2026(okJson("[]"));
 
-		nagerClient.getPublicHolidays(2026, "NL");
-		nagerClient.getPublicHolidays(2026, "NL");
+		nagerClient.getPublicHolidays(2026, NL);
+		nagerClient.getPublicHolidays(2026, NL);
 
 		nager.verify(1, getRequestedFor(urlEqualTo(NL_2026_PATH)));
 	}
@@ -125,8 +129,8 @@ class NagerClientIT {
 	void doesNotCacheFailures() {
 		stubNl2026(serverError());
 
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, "NL")).isInstanceOf(HolidayProviderException.class);
-		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, "NL")).isInstanceOf(HolidayProviderException.class);
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, NL)).isInstanceOf(HolidayProviderException.class);
+		assertThatThrownBy(() -> nagerClient.getPublicHolidays(2026, NL)).isInstanceOf(HolidayProviderException.class);
 
 		nager.verify(2, getRequestedFor(urlEqualTo(NL_2026_PATH)));
 	}

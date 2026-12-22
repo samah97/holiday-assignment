@@ -3,13 +3,14 @@ package com.assignment.holiday.service;
 import java.time.Clock;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.SequencedCollection;
+import java.util.SequencedSet;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -20,6 +21,7 @@ import java.util.stream.Stream;
 import com.assignment.holiday.client.NagerClient;
 import com.assignment.holiday.client.NagerHoliday;
 import com.assignment.holiday.dto.CelebratedHoliday;
+import com.assignment.holiday.dto.CountryCode;
 import com.assignment.holiday.dto.SharedHoliday;
 import com.assignment.holiday.dto.WeekdayHolidayCount;
 
@@ -54,7 +56,7 @@ public class HolidayService {
 		this.executor = executor;
 	}
 
-	public List<CelebratedHoliday> getLastCelebratedHolidays(String countryCode) {
+	public List<CelebratedHoliday> getLastCelebratedHolidays(CountryCode countryCode) {
 		LocalDate today = LocalDate.now(clock);
 		List<CelebratedHoliday> thisYear = celebratedBefore(today, today.getYear(), countryCode, LAST_CELEBRATED_COUNT);
 		if (thisYear.size() == LAST_CELEBRATED_COUNT) {
@@ -65,7 +67,7 @@ public class HolidayService {
 		return Stream.concat(thisYear.stream(), previousYear.stream()).toList();
 	}
 
-	private List<CelebratedHoliday> celebratedBefore(LocalDate today, int year, String countryCode, int limit) {
+	private List<CelebratedHoliday> celebratedBefore(LocalDate today, int year, CountryCode countryCode, int limit) {
 		return nagerClient.getPublicHolidays(year, countryCode)
 			.stream()
 			.filter(NagerHoliday::global)
@@ -76,10 +78,11 @@ public class HolidayService {
 			.toList();
 	}
 
-	public List<WeekdayHolidayCount> getWeekdayHolidayCounts(int year, Collection<String> countryCodes) {
+	public List<WeekdayHolidayCount> getWeekdayHolidayCounts(int year, SequencedSet<CountryCode> countryCodes) {
 		return fetchInParallel(year, countryCodes).entrySet()
 			.stream()
-			.map(entry -> new WeekdayHolidayCount(entry.getKey(), countWeekdayPublicHolidays(entry.getValue())))
+			.map(entry -> new WeekdayHolidayCount(entry.getKey().value(),
+					countWeekdayPublicHolidays(entry.getValue())))
 			.sorted(MOST_WEEKDAY_HOLIDAYS_FIRST)
 			.toList();
 	}
@@ -94,8 +97,10 @@ public class HolidayService {
 			.size();
 	}
 
-	public List<SharedHoliday> getSharedHolidays(int year, String firstCountryCode, String secondCountryCode) {
-		Map<String, List<NagerHoliday>> holidays = fetchInParallel(year, List.of(firstCountryCode, secondCountryCode));
+	public List<SharedHoliday> getSharedHolidays(int year, CountryCode firstCountryCode,
+			CountryCode secondCountryCode) {
+		Map<CountryCode, List<NagerHoliday>> holidays = fetchInParallel(year,
+				List.of(firstCountryCode, secondCountryCode));
 		Map<LocalDate, Set<String>> firstLocalNames = localNamesByDate(holidays.get(firstCountryCode));
 		Map<LocalDate, Set<String>> secondLocalNames = localNamesByDate(holidays.get(secondCountryCode));
 		return firstLocalNames.keySet()
@@ -104,8 +109,8 @@ public class HolidayService {
 			.sorted()
 			.map(date -> {
 				Map<String, List<String>> localNames = new LinkedHashMap<>();
-				localNames.put(firstCountryCode, List.copyOf(firstLocalNames.get(date)));
-				localNames.put(secondCountryCode, List.copyOf(secondLocalNames.get(date)));
+				localNames.put(firstCountryCode.value(), List.copyOf(firstLocalNames.get(date)));
+				localNames.put(secondCountryCode.value(), List.copyOf(secondLocalNames.get(date)));
 				return new SharedHoliday(date, localNames);
 			})
 			.toList();
@@ -118,13 +123,14 @@ public class HolidayService {
 					Collectors.mapping(NagerHoliday::localName, Collectors.toCollection(LinkedHashSet::new))));
 	}
 
-	private Map<String, List<NagerHoliday>> fetchInParallel(int year, Collection<String> countryCodes) {
-		Map<String, CompletableFuture<List<NagerHoliday>>> fetches = new LinkedHashMap<>();
-		for (String countryCode : new LinkedHashSet<>(countryCodes)) {
-			fetches.put(countryCode,
-					CompletableFuture.supplyAsync(() -> nagerClient.getPublicHolidays(year, countryCode), executor));
+	private Map<CountryCode, List<NagerHoliday>> fetchInParallel(int year,
+			SequencedCollection<CountryCode> countryCodes) {
+		Map<CountryCode, CompletableFuture<List<NagerHoliday>>> fetches = new LinkedHashMap<>();
+		for (CountryCode countryCode : countryCodes) {
+			fetches.computeIfAbsent(countryCode,
+					code -> CompletableFuture.supplyAsync(() -> nagerClient.getPublicHolidays(year, code), executor));
 		}
-		Map<String, List<NagerHoliday>> holidays = new LinkedHashMap<>();
+		Map<CountryCode, List<NagerHoliday>> holidays = new LinkedHashMap<>();
 		fetches.forEach((countryCode, fetch) -> holidays.put(countryCode, join(fetch)));
 		return holidays;
 	}

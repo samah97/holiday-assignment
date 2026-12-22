@@ -5,6 +5,7 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import org.springframework.beans.TypeMismatchException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -53,6 +54,17 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			.collect(Collectors.joining("; "));
 		ProblemDetail body = createProblemDetail(ex, status, detail, null, null, request);
 		return handleExceptionInternal(ex, body, headers, status, request);
+	}
+
+	@Override
+	protected ResponseEntity<Object> handleTypeMismatch(TypeMismatchException ex, HttpHeaders headers,
+			HttpStatusCode status, WebRequest request) {
+		if (ex.getMostSpecificCause() instanceof InvalidCountryCodeException invalid) {
+			ProblemDetail body = createProblemDetail(ex, status, ex.getPropertyName() + " " + invalid.getMessage(), null,
+					null, request);
+			return handleExceptionInternal(ex, body, headers, status, request);
+		}
+		return super.handleTypeMismatch(ex, headers, status, request);
 	}
 
 	private static ProblemDetail providerFailure(HttpStatus status, HolidayProviderException ex) {

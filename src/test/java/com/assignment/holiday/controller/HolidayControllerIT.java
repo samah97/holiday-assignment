@@ -293,15 +293,18 @@ class HolidayControllerIT {
 	}
 
 	@Test
-	void normalizesRepeatedSharedCountryCodes() {
+	void normalizesAndDeduplicatesRepeatedSharedCountryCodes() {
 		stubNager("NL", fixture("NL"));
 		stubNager("BE", fixture("BE"));
 
-		assertThat(mvc.get().uri(SHARED + "?year=2026&countryCodes=nl&countryCodes=be")).hasStatusOk()
+		assertThat(mvc.get().uri(SHARED + "?year=2026&countryCodes=nl&countryCodes=be&countryCodes=NL"))
+			.hasStatusOk()
 			.bodyJson()
 			.extractingPath("$")
 			.asArray()
 			.hasSize(8);
+
+		nager.verify(1, getRequestedFor(urlEqualTo(NAGER_NL_2026)));
 	}
 
 	@ParameterizedTest
