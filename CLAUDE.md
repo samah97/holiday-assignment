@@ -28,10 +28,10 @@ The API contract, interpretations, design and implementation plan are in [specs.
 
 Package by layer under `com.assignment.holiday`:
 
-- `controller`: HTTP only. Request mapping, validation, normalization. No business logic.
+- `controller`: HTTP only. Request mapping and validation. No business logic.
 - `service`: one `HolidayService` holds the business logic of all features. Unit-tested without a Spring context.
 - `client`: `NagerClient` and the Nager response record. Only `NagerClient` calls Nager; it owns caching and error translation.
-- `dto`: response records returned by the service and controller.
+- `dto`: response records returned by the service and controller, and the `CountryCode` value object.
 - `exception`: exceptions and the `@RestControllerAdvice` that maps them to `ProblemDetail`.
 - `config`: `@Configuration` classes and `@ConfigurationProperties` records.
 
@@ -41,7 +41,7 @@ Dependencies flow `controller → service → client`. Controllers return `dto` 
 
 - All endpoints under `/api/v1/`, JSON only, each with an OpenAPI summary and documented parameters.
 - Path variables identify a resource (`/countries/{countryCode}/...`). Query parameters filter or carry the inputs of a calculation, especially lists.
-- Validate input in the controller with Bean Validation. Country codes are ISO 3166-1 alpha-2.
+- Validate input in the controller with Bean Validation. Country codes are bound to `CountryCode`, which accepts only ISO 3166-1 alpha-2 and upper-cases it, so code past the controller never handles a raw or lower-case code.
 - Errors are RFC 9457 `ProblemDetail` responses from a single `@RestControllerAdvice`. Never expose stack traces or Nager's raw error body.
 
 ## Performance (an assignment review criterion)

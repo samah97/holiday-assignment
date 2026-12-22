@@ -110,7 +110,7 @@ One entry per country: public holidays (I2) on Monday–Friday (I4), counted as 
 | Parameter | Rules |
 |---|---|
 | `year` | Required integer. |
-| `countryCodes` | Required, exactly 2 distinct codes of 2 letters, compared ignoring case. |
+| `countryCodes` | Required, exactly 2 distinct codes of 2 letters, compared ignoring case. Duplicates are ignored. |
 
 Dates on which both countries have a holiday, ascending, each once (I6). `localNames` is keyed by country code, in request order.
 
@@ -139,13 +139,14 @@ Every error is an RFC 9457 `ProblemDetail` (`application/problem+json`) naming t
 
 | Type | Package | Responsibility |
 |---|---|---|
-| `HolidayController` | `controller` | The three endpoints, validation, code normalization. |
-| `DistinctIgnoringCase`, `DistinctIgnoringCaseValidator` | `controller` | Bean Validation constraint for the 2 distinct codes of `/shared`. |
+| `HolidayController` | `controller` | The three endpoints and their validation. Binds country code lists to a `SequencedSet<CountryCode>`: duplicates in any case collapse, request order is kept. |
 | `HolidayService` | `service` | All business logic for the three features. |
 | `NagerClient` | `client` | Calls Nager, caches responses, translates Nager errors to exceptions. |
 | `NagerHoliday` | `client` | Record of the v3 fields used. |
-| `CelebratedHoliday`, `WeekdayHolidayCount`, `SharedHoliday` | `dto` | Response records. |
+| `CountryCode` | `dto` | Value object for an ISO 3166-1 alpha-2 code. Its constructor rejects anything but 2 letters and upper-cases the rest, so `nl` and `NL` are equal everywhere, cache keys included. Spring binds request parameters to it through that constructor. |
+| `CelebratedHoliday`, `WeekdayHolidayCount`, `SharedHoliday` | `dto` | Response records. Country codes in them are plain strings. |
 | `UnknownCountryException`, `UnsupportedYearException`, `HolidayProviderException`, `HolidayProviderTimeoutException` | `exception` | Failure types raised by `NagerClient`. |
+| `InvalidCountryCodeException` | `exception` | Raised by `CountryCode` for a malformed code. Spring reports it as a type mismatch, which `ApiExceptionHandler` turns into the same 400 detail as a validation error. |
 | `ApiExceptionHandler` | `exception` | `@RestControllerAdvice` extending `ResponseEntityExceptionHandler`, so Spring MVC's own errors are `ProblemDetail` too. |
 | `NagerProperties` | `config` | `@ConfigurationProperties("nager")` record: base URL, connect and read timeouts. |
 | `NagerClientConfig`, `ClockConfig` | `config` | The Nager `RestClient` bean and the `Clock` bean. |
@@ -153,7 +154,7 @@ Every error is an RFC 9457 `ProblemDetail` (`application/problem+json`) naming t
 ### Caching
 
 - `NagerClient.getPublicHolidays(year, countryCode)` is `@Cacheable("nagerHolidays")`. The key is `(year, countryCode)`.
-- Not `sync = true`: Caffeine would then call Nager inside a `ConcurrentHashMap` lock, and on Java 21 a virtual thread blocking inside a lock pins its carrier thread. A request fetching as many cold countries as the server has CPU cores then stalls until the read timeout (`NL,BE,DE` returns 504 on 2 CPUs). Java 24+ (JEP 491) removes the pinning; the project targets Java 21. The cost: concurrent requests that miss the same key at the same moment each call Nager once. One request never fetches a key twice, because the service deduplicates its country codes.
+- Not `sync = true`: Caffeine would then call Nager inside a `ConcurrentHashMap` lock, and on Java 21 a virtual thread blocking inside a lock pins its carrier thread. A request fetching as many cold countries as the server has CPU cores then stalls until the read timeout (`NL,BE,DE` returns 504 on 2 CPUs). Java 24+ (JEP 491) removes the pinning; the project targets Java 21. The cost: concurrent requests that miss the same key at the same moment each call Nager once. One request never fetches a key twice: the codes arrive as a set, and the service starts one fetch per code.
 - Caffeine spec: `maximumSize=1000,expireAfterWrite=24h`. Past years never change; 24 hours picks up corrections to the current year. Entries are small lists, so the cache stays in the low megabytes.
 - Failures are exceptions, so they are never cached.
 
@@ -198,8 +199,13 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 **`HolidayServiceTest`** (unit, mocked `NagerClient`, fixed `Clock`)
 
 - Feature 1: newest 3 first; a holiday dated today is excluded; future and regional holidays are excluded; on January 5 the result is New Year's Day plus the previous year's last 2; on January 1 all 3 come from the previous year; the previous year is not fetched when 3 have passed this year; fewer than 3 are returned when the data has fewer.
-- Feature 2: weekend, regional and non-`Public` holidays are excluded; two holidays on one date count once; counts sort descending and ties by country code; duplicate input codes are counted once and fetched once; a failed fetch fails with its original exception; countries are fetched in parallel on the given executor.
+- Feature 2: weekend, regional and non-`Public` holidays are excluded; two holidays on one date count once; counts sort descending and ties by country code; a failed fetch fails with its original exception; countries are fetched in parallel on the given executor.
 - Feature 3: only dates in both countries; regional holidays are excluded; several holidays on one date give one entry with all local names, without repeats; dates ascend; no overlap gives an empty list; local names are keyed in request order; both countries are fetched in parallel.
+
+**`CountryCodeTest`** (unit)
+
+- Upper-cases any mix of case; equal and with the same hash code whatever the input case; prints as its code.
+- Rejects null, empty, 1 or 3 characters, digits, spaces and non-ASCII letters.
 
 **`NagerClientIT`** (`@SpringBootTest`, WireMock)
 
@@ -210,7 +216,7 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 **`HolidayControllerIT`** (`@SpringBootTest`, MockMvc, WireMock)
 
 - Each endpoint returns the documented JSON for the fixtures. `/shared` writes `localNames` in request order.
-- Codes are normalized to upper case; repeated `countryCodes` parameters are accepted.
+- Codes are normalized to upper case; repeated `countryCodes` parameters are accepted; a code repeated in any case is counted once and fetched once.
 - 50 codes are accepted. With 50 cold countries this also guards against the pinning stall described under Caching.
 - 400 for a malformed code or year, a missing parameter, an empty or over-50 code list on `/weekday-counts`, 1 or 3 codes or one repeated code (also differing only in case) on `/shared`, and an unsupported year.
 - 404 for an unknown country, also when it is one of several; 502 and 504 for Nager failures, all as `ProblemDetail`.
