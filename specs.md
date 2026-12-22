@@ -225,7 +225,7 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 
 - `./mvnw verify` passes, including every test listed above.
 - Swagger UI lists the three endpoints with summaries and documented parameters.
-- The README explains how to run, test and call the API, and lists interpretations I1–I8.
+- The README explains how to run, test and call the API, and points to this spec for interpretations and design.
 - The README's example calls work against the live Nager API.
 
 ## Implementation plan
@@ -237,5 +237,5 @@ One commit per step; `./mvnw verify` passes after each.
 3. `feat`: last celebrated holidays: `ClockConfig`, service method, `CelebratedHoliday`, endpoint, `ApiExceptionHandler`, tests.
 4. `feat`: weekday holiday counts, with parallel fetching, and tests.
 5. `feat`: shared holidays and tests.
-6. `docs`: `README.md`: prerequisites, run, test, endpoints with curl examples, interpretations, design notes.
+6. `docs`: `README.md`: prerequisites, run, test, curl examples, a short design summary linking to this spec.
 7. `ci` (deferred, not part of this submission): GitHub Actions workflow running `./mvnw verify` on pushes and pull requests.
