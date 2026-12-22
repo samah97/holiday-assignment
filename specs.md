@@ -158,7 +158,9 @@ Every error is an RFC 9457 `ProblemDetail` (`application/problem+json`) naming t
 
 ### Concurrency
 
-Features 2 and 3 fetch their countries in parallel with `CompletableFuture` on Spring's `applicationTaskExecutor`, which runs on virtual threads with `spring.threads.virtual.enabled=true`. A cold request then costs about one Nager round trip instead of one per country. A failed fetch fails the request with that fetch's original exception.
+Features 2 and 3 fetch their countries in parallel with `CompletableFuture` on Spring's `applicationTaskExecutor`, which runs on virtual threads with `spring.threads.virtual.enabled=true`. A cold request then costs about one Nager round trip instead of one per country. `HolidayService` receives the executor as a constructor argument, so unit tests run without Spring.
+
+Results are joined in request order. The first failed fetch in that order fails the request with its original exception, unwrapped from `CompletionException`, so the service throws what a direct call would. Fetches still in flight complete in the background and fill the cache.
 
 ### Complexity
 
@@ -195,7 +197,7 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 **`HolidayServiceTest`** (unit, mocked `NagerClient`, fixed `Clock`)
 
 - Feature 1: newest 3 first; a holiday dated today is excluded; future and regional holidays are excluded; on January 5 the result is New Year's Day plus the previous year's last 2; on January 1 all 3 come from the previous year; the previous year is not fetched when 3 have passed this year; fewer than 3 are returned when the data has fewer.
-- Feature 2: weekend, regional and non-`Public` holidays are excluded; two holidays on one date count once; ties sort by country code; duplicate input codes are counted once.
+- Feature 2: weekend, regional and non-`Public` holidays are excluded; two holidays on one date count once; counts sort descending and ties by country code; duplicate input codes are counted once and fetched once; a failed fetch fails with its original exception; countries are fetched in parallel on the given executor.
 - Feature 3: only dates in both countries; regional holidays are excluded; several holidays on one date give one entry with all local names; dates ascend; no overlap gives an empty list.
 
 **`NagerClientIT`** (`@SpringBootTest`, WireMock)
@@ -207,8 +209,10 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 **`HolidayControllerIT`** (`@SpringBootTest`, MockMvc, WireMock)
 
 - Each endpoint returns the documented JSON for the fixtures.
-- 400 for a malformed code, a missing parameter, 3 codes or one repeated code on `/shared`, and an unsupported year.
-- 404 for an unknown country; 502 and 504 for Nager failures, all as `ProblemDetail`.
+- Codes are normalized to upper case; repeated `countryCodes` parameters are accepted.
+- 50 codes are accepted. With 50 cold countries this also guards against the pinning stall described under Caching.
+- 400 for a malformed code or year, a missing parameter, an empty or over-50 code list on `/weekday-counts`, 3 codes or one repeated code on `/shared`, and an unsupported year.
+- 404 for an unknown country, also when it is one of several; 502 and 504 for Nager failures, all as `ProblemDetail`.
 
 ## Acceptance criteria
 

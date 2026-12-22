@@ -49,6 +49,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 			.flatMap(result -> result.getResolvableErrors()
 				.stream()
 				.map(error -> result.getMethodParameter().getParameterName() + " " + error.getDefaultMessage()))
+			.distinct()
 			.collect(Collectors.joining("; "));
 		ProblemDetail body = createProblemDetail(ex, status, detail, null, null, request);
 		return handleExceptionInternal(ex, body, headers, status, request);
