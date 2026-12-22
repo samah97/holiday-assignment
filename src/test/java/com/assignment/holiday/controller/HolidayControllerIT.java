@@ -48,6 +48,8 @@ class HolidayControllerIT {
 
 	private static final String WEEKDAY_COUNTS = "/api/v1/holidays/weekday-counts";
 
+	private static final String SHARED = "/api/v1/holidays/shared";
+
 	private static final String NAGER_NL_2026 = "/api/v3/PublicHolidays/2026/NL";
 
 	private static final String NAGER_ERROR_BODY = "{\"title\":\"Nager internal detail\"}";
@@ -252,6 +254,85 @@ class HolidayControllerIT {
 			.hasContentType(MediaType.APPLICATION_PROBLEM_JSON)
 			.bodyJson()
 			.isStrictlyEqualTo(problem(HttpStatus.GATEWAY_TIMEOUT, "Holiday provider timed out for BE 2026"));
+	}
+
+	@Test
+	void returnsTheHolidaysBothCountriesCelebrate() {
+		stubNager("NL", fixture("NL"));
+		stubNager("BE", fixture("BE"));
+
+		assertThat(mvc.get().uri(SHARED + "?year=2026&countryCodes=NL,BE")).hasStatusOk()
+			.hasContentType(MediaType.APPLICATION_JSON)
+			.bodyJson()
+			.isStrictlyEqualTo("""
+					[
+					  { "date": "2026-01-01", "localNames": { "NL": ["Nieuwjaarsdag"], "BE": ["Nieuwjaar"] } },
+					  { "date": "2026-04-03", "localNames": { "NL": ["Goede Vrijdag"], "BE": ["Goede Vrijdag"] } },
+					  { "date": "2026-04-05", "localNames": { "NL": ["Eerste Paasdag"], "BE": ["Pasen"] } },
+					  { "date": "2026-04-06", "localNames": { "NL": ["Tweede Paasdag"], "BE": ["Paasmaandag"] } },
+					  { "date": "2026-05-14", "localNames": { "NL": ["Hemelvaartsdag"], "BE": ["Onze Lieve Heer hemel"] } },
+					  { "date": "2026-05-25", "localNames": { "NL": ["Tweede Pinksterdag"], "BE": ["Pinkstermaandag"] } },
+					  { "date": "2026-12-25", "localNames": { "NL": ["Eerste Kerstdag"], "BE": ["Kerstdag"] } },
+					  { "date": "2026-12-26", "localNames": { "NL": ["Tweede Kerstdag"], "BE": ["Boxing Day"] } }
+					]
+					""");
+	}
+
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', textBlock = """
+			NL,BE | {"NL":["Nieuwjaarsdag"],"BE":["Nieuwjaar"]}
+			BE,NL | {"BE":["Nieuwjaar"],"NL":["Nieuwjaarsdag"]}
+			""")
+	void keysTheLocalNamesInRequestOrder(String countryCodes, String firstLocalNames) {
+		stubNager("NL", fixture("NL"));
+		stubNager("BE", fixture("BE"));
+
+		assertThat(mvc.get().uri(SHARED + "?year=2026&countryCodes=" + countryCodes)).hasStatusOk()
+			.bodyText()
+			.startsWith("[{\"date\":\"2026-01-01\",\"localNames\":" + firstLocalNames + "}");
+	}
+
+	@Test
+	void normalizesRepeatedSharedCountryCodes() {
+		stubNager("NL", fixture("NL"));
+		stubNager("BE", fixture("BE"));
+
+		assertThat(mvc.get().uri(SHARED + "?year=2026&countryCodes=nl&countryCodes=be")).hasStatusOk()
+			.bodyJson()
+			.extractingPath("$")
+			.asArray()
+			.hasSize(8);
+	}
+
+	@ParameterizedTest
+	@CsvSource(delimiter = '|', quoteCharacter = '"', textBlock = """
+			countryCodes=NL,BE              | Required parameter 'year' is not present.
+			year=2026                       | Required parameter 'countryCodes' is not present.
+			year=20x6&countryCodes=NL,BE    | Failed to convert 'year' with value: '20x6'
+			year=2026&countryCodes=NL,B1    | countryCodes must be 2 letters (ISO 3166-1 alpha-2)
+			year=2026&countryCodes=NL       | countryCodes must be 2 distinct codes
+			year=2026&countryCodes=NL,BE,DE | countryCodes must be 2 distinct codes
+			year=2026&countryCodes=NL,NL    | countryCodes must be 2 distinct codes
+			year=2026&countryCodes=NL,nl    | countryCodes must be 2 distinct codes
+			""")
+	void rejectsAMissingOrMalformedSharedHolidaysParameter(String query, String detail) {
+		assertThat(mvc.get().uri(SHARED + "?" + query)).hasStatus(HttpStatus.BAD_REQUEST)
+			.hasContentType(MediaType.APPLICATION_PROBLEM_JSON)
+			.bodyJson()
+			.isStrictlyEqualTo(problem(HttpStatus.BAD_REQUEST, detail));
+
+		nager.verify(0, anyRequestedFor(anyUrl()));
+	}
+
+	@Test
+	void returnsNotFoundWhenOneOfTheSharedHolidaysCountriesIsUnknown() {
+		stubNager("NL", fixture("NL"));
+		stubNager("XX", nagerError(404));
+
+		assertThat(mvc.get().uri(SHARED + "?year=2026&countryCodes=NL,XX")).hasStatus(HttpStatus.NOT_FOUND)
+			.hasContentType(MediaType.APPLICATION_PROBLEM_JSON)
+			.bodyJson()
+			.isStrictlyEqualTo(problem(HttpStatus.NOT_FOUND, "Unknown country code: XX"));
 	}
 
 	private static void stubNager(String countryCode, ResponseDefinitionBuilder response) {

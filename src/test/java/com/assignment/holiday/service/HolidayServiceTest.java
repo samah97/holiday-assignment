@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
@@ -15,6 +16,7 @@ import java.util.stream.Stream;
 import com.assignment.holiday.client.NagerClient;
 import com.assignment.holiday.client.NagerHoliday;
 import com.assignment.holiday.dto.CelebratedHoliday;
+import com.assignment.holiday.dto.SharedHoliday;
 import com.assignment.holiday.dto.WeekdayHolidayCount;
 import com.assignment.holiday.exception.UnknownCountryException;
 import org.junit.jupiter.api.Test;
@@ -215,14 +217,7 @@ class HolidayServiceTest {
 
 	@Test
 	void fetchesTheCountriesInParallel() {
-		CountDownLatch allFetching = new CountDownLatch(2);
-		when(nagerClient.getPublicHolidays(eq(2026), anyString())).thenAnswer(invocation -> {
-			allFetching.countDown();
-			if (!allFetching.await(5, TimeUnit.SECONDS)) {
-				throw new IllegalStateException("Countries were fetched one after another");
-			}
-			return weekdayHolidays(1);
-		});
+		stubFetchesThatWaitForEachOther(2);
 
 		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
 			assertThat(service(executor).getWeekdayHolidayCounts(2026, List.of(NL, "BE")))
@@ -243,6 +238,103 @@ class HolidayServiceTest {
 		assertThat(tasks).hasValue(2);
 	}
 
+	@Test
+	void returnsOnlyTheDatesBothCountriesCelebrate() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(
+				local("2026-01-01", "Nieuwjaarsdag"),
+				local("2026-04-27", "Koningsdag"),
+				local("2026-12-25", "Eerste Kerstdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(
+				local("2026-01-01", "Nieuwjaar"),
+				local("2026-07-21", "Nationale feestdag"),
+				local("2026-12-25", "Kerstdag")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE")).containsExactly(
+				shared("2026-01-01", Map.of(NL, List.of("Nieuwjaarsdag"), "BE", List.of("Nieuwjaar"))),
+				shared("2026-12-25", Map.of(NL, List.of("Eerste Kerstdag"), "BE", List.of("Kerstdag"))));
+	}
+
+	@Test
+	void excludesRegionalHolidaysFromSharedDates() {
+		when(nagerClient.getPublicHolidays(2026, "DE")).thenReturn(List.of(
+				local("2026-01-01", "Neujahr"),
+				regional("2026-01-06", "Heilige Drei Könige")));
+		when(nagerClient.getPublicHolidays(2026, "AT")).thenReturn(List.of(
+				local("2026-01-01", "Neujahr"),
+				local("2026-01-06", "Heilige Drei Könige")));
+
+		assertThat(service().getSharedHolidays(2026, "DE", "AT")).extracting(SharedHoliday::date)
+			.containsExactly(date("2026-01-01"));
+	}
+
+	@Test
+	void listsADateWithSeveralHolidaysOnceWithAllTheirLocalNames() {
+		when(nagerClient.getPublicHolidays(2026, "ES")).thenReturn(List.of(
+				local("2026-01-06", "Epifanía del Señor"),
+				local("2026-01-06", "Día de Reyes"),
+				local("2026-01-06", "Epifanía del Señor")));
+		when(nagerClient.getPublicHolidays(2026, "AT")).thenReturn(List.of(local("2026-01-06", "Heilige Drei Könige")));
+
+		assertThat(service().getSharedHolidays(2026, "ES", "AT")).containsExactly(shared("2026-01-06",
+				Map.of("ES", List.of("Epifanía del Señor", "Día de Reyes"), "AT", List.of("Heilige Drei Könige"))));
+	}
+
+	@Test
+	void sortsSharedDatesAscending() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(
+				local("2026-12-25", "Eerste Kerstdag"),
+				local("2026-05-14", "Hemelvaartsdag"),
+				local("2026-04-06", "Tweede Paasdag"),
+				local("2026-01-01", "Nieuwjaarsdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(
+				local("2026-05-14", "Onze Lieve Heer hemel"),
+				local("2026-01-01", "Nieuwjaar"),
+				local("2026-12-25", "Kerstdag"),
+				local("2026-04-06", "Paasmaandag")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE")).extracting(SharedHoliday::date)
+			.containsExactly(date("2026-01-01"), date("2026-04-06"), date("2026-05-14"), date("2026-12-25"));
+	}
+
+	@Test
+	void returnsNoSharedHolidaysWhenNoDateIsShared() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(local("2026-04-27", "Koningsdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(local("2026-07-21", "Nationale feestdag")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE")).isEmpty();
+	}
+
+	@Test
+	void keysTheLocalNamesInRequestOrder() {
+		when(nagerClient.getPublicHolidays(2026, NL)).thenReturn(List.of(local("2026-01-01", "Nieuwjaarsdag")));
+		when(nagerClient.getPublicHolidays(2026, "BE")).thenReturn(List.of(local("2026-01-01", "Nieuwjaar")));
+
+		assertThat(service().getSharedHolidays(2026, NL, "BE").getFirst().localNames().keySet())
+			.containsExactly(NL, "BE");
+		assertThat(service().getSharedHolidays(2026, "BE", NL).getFirst().localNames().keySet())
+			.containsExactly("BE", NL);
+	}
+
+	@Test
+	void fetchesBothCountriesOfSharedHolidaysInParallel() {
+		stubFetchesThatWaitForEachOther(2);
+
+		try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+			assertThat(service(executor).getSharedHolidays(2026, NL, "BE")).hasSize(1);
+		}
+	}
+
+	private void stubFetchesThatWaitForEachOther(int countries) {
+		CountDownLatch allFetching = new CountDownLatch(countries);
+		when(nagerClient.getPublicHolidays(eq(2026), anyString())).thenAnswer(invocation -> {
+			allFetching.countDown();
+			if (!allFetching.await(5, TimeUnit.SECONDS)) {
+				throw new IllegalStateException("Countries were fetched one after another");
+			}
+			return weekdayHolidays(1);
+		});
+	}
+
 	private HolidayService service() {
 		return service(Runnable::run);
 	}
@@ -261,6 +353,10 @@ class HolidayServiceTest {
 
 	private static NagerHoliday holiday(String date, String name) {
 		return new NagerHoliday(LocalDate.parse(date), "Local " + name, name, true, List.of("Public"));
+	}
+
+	private static NagerHoliday local(String date, String localName) {
+		return new NagerHoliday(LocalDate.parse(date), localName, "English " + localName, true, List.of("Public"));
 	}
 
 	private static NagerHoliday regional(String date, String name) {
@@ -286,6 +382,14 @@ class HolidayServiceTest {
 
 	private static WeekdayHolidayCount count(String countryCode, int weekdayHolidays) {
 		return new WeekdayHolidayCount(countryCode, weekdayHolidays);
+	}
+
+	private static SharedHoliday shared(String date, Map<String, List<String>> localNames) {
+		return new SharedHoliday(LocalDate.parse(date), localNames);
+	}
+
+	private static LocalDate date(String date) {
+		return LocalDate.parse(date);
 	}
 
 }

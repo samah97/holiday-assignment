@@ -20,6 +20,7 @@ import java.util.stream.Stream;
 import com.assignment.holiday.client.NagerClient;
 import com.assignment.holiday.client.NagerHoliday;
 import com.assignment.holiday.dto.CelebratedHoliday;
+import com.assignment.holiday.dto.SharedHoliday;
 import com.assignment.holiday.dto.WeekdayHolidayCount;
 
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -91,6 +92,30 @@ public class HolidayService {
 			.filter(date -> !WEEKEND.contains(date.getDayOfWeek()))
 			.collect(Collectors.toSet())
 			.size();
+	}
+
+	public List<SharedHoliday> getSharedHolidays(int year, String firstCountryCode, String secondCountryCode) {
+		Map<String, List<NagerHoliday>> holidays = fetchInParallel(year, List.of(firstCountryCode, secondCountryCode));
+		Map<LocalDate, Set<String>> firstLocalNames = localNamesByDate(holidays.get(firstCountryCode));
+		Map<LocalDate, Set<String>> secondLocalNames = localNamesByDate(holidays.get(secondCountryCode));
+		return firstLocalNames.keySet()
+			.stream()
+			.filter(secondLocalNames::containsKey)
+			.sorted()
+			.map(date -> {
+				Map<String, List<String>> localNames = new LinkedHashMap<>();
+				localNames.put(firstCountryCode, List.copyOf(firstLocalNames.get(date)));
+				localNames.put(secondCountryCode, List.copyOf(secondLocalNames.get(date)));
+				return new SharedHoliday(date, localNames);
+			})
+			.toList();
+	}
+
+	private static Map<LocalDate, Set<String>> localNamesByDate(List<NagerHoliday> holidays) {
+		return holidays.stream()
+			.filter(NagerHoliday::global)
+			.collect(Collectors.groupingBy(NagerHoliday::date,
+					Collectors.mapping(NagerHoliday::localName, Collectors.toCollection(LinkedHashSet::new))));
 	}
 
 	private Map<String, List<NagerHoliday>> fetchInParallel(int year, Collection<String> countryCodes) {

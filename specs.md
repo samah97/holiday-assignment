@@ -110,7 +110,7 @@ One entry per country: public holidays (I2) on Monday–Friday (I4), counted as 
 | Parameter | Rules |
 |---|---|
 | `year` | Required integer. |
-| `countryCodes` | Required, exactly 2 distinct codes of 2 letters. |
+| `countryCodes` | Required, exactly 2 distinct codes of 2 letters, compared ignoring case. |
 
 Dates on which both countries have a holiday, ascending, each once (I6). `localNames` is keyed by country code, in request order.
 
@@ -140,6 +140,7 @@ Every error is an RFC 9457 `ProblemDetail` (`application/problem+json`) naming t
 | Type | Package | Responsibility |
 |---|---|---|
 | `HolidayController` | `controller` | The three endpoints, validation, code normalization. |
+| `DistinctIgnoringCase`, `DistinctIgnoringCaseValidator` | `controller` | Bean Validation constraint for the 2 distinct codes of `/shared`. |
 | `HolidayService` | `service` | All business logic for the three features. |
 | `NagerClient` | `client` | Calls Nager, caches responses, translates Nager errors to exceptions. |
 | `NagerHoliday` | `client` | Record of the v3 fields used. |
@@ -168,7 +169,7 @@ With n holidays per country-year (at most about 35) and k countries:
 
 - Feature 1: filter, sort newest first, take 3: O(n log n). At most one extra fetch, for the previous year (I8).
 - Feature 2: one pass per country into a `Set<LocalDate>`: O(n) per country. Sorting the result is O(k log k).
-- Feature 3: index the first country by date in a `Map`, one pass over the second, sort the shared dates: O(n + s log s) for s shared dates.
+- Feature 3: index each country's local names by date in a `Map` (one pass each), keep the dates in both, sort them: O(n + s log s) for s shared dates.
 
 ### Configuration
 
@@ -198,7 +199,7 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 
 - Feature 1: newest 3 first; a holiday dated today is excluded; future and regional holidays are excluded; on January 5 the result is New Year's Day plus the previous year's last 2; on January 1 all 3 come from the previous year; the previous year is not fetched when 3 have passed this year; fewer than 3 are returned when the data has fewer.
 - Feature 2: weekend, regional and non-`Public` holidays are excluded; two holidays on one date count once; counts sort descending and ties by country code; duplicate input codes are counted once and fetched once; a failed fetch fails with its original exception; countries are fetched in parallel on the given executor.
-- Feature 3: only dates in both countries; regional holidays are excluded; several holidays on one date give one entry with all local names; dates ascend; no overlap gives an empty list.
+- Feature 3: only dates in both countries; regional holidays are excluded; several holidays on one date give one entry with all local names, without repeats; dates ascend; no overlap gives an empty list; local names are keyed in request order; both countries are fetched in parallel.
 
 **`NagerClientIT`** (`@SpringBootTest`, WireMock)
 
@@ -208,10 +209,10 @@ Fixtures are copies of real Nager responses under `src/test/resources/__files/na
 
 **`HolidayControllerIT`** (`@SpringBootTest`, MockMvc, WireMock)
 
-- Each endpoint returns the documented JSON for the fixtures.
+- Each endpoint returns the documented JSON for the fixtures. `/shared` writes `localNames` in request order.
 - Codes are normalized to upper case; repeated `countryCodes` parameters are accepted.
 - 50 codes are accepted. With 50 cold countries this also guards against the pinning stall described under Caching.
-- 400 for a malformed code or year, a missing parameter, an empty or over-50 code list on `/weekday-counts`, 3 codes or one repeated code on `/shared`, and an unsupported year.
+- 400 for a malformed code or year, a missing parameter, an empty or over-50 code list on `/weekday-counts`, 1 or 3 codes or one repeated code (also differing only in case) on `/shared`, and an unsupported year.
 - 404 for an unknown country, also when it is one of several; 502 and 504 for Nager failures, all as `ProblemDetail`.
 
 ## Acceptance criteria
